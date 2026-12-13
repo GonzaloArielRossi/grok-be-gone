@@ -30,11 +30,20 @@ Direct links: [Chrome Web Store](https://chromewebstore.google.com/detail/grok-b
 
 ## Highlights
 
-- Hide Grok in the sidebar, drawer, profile cards, and post composer extras (Enhance / Explain).
+- Hide Grok in the sidebar and floating launcher, drawer, profile cards, and post composer extras (Enhance / Explain).
 - Optionally hide timeline posts that tag **@grok** or link to Grok.
 - Declutter the sidebar and overflow menu (Communities, Premium, ads, jobs, and more) with granular toggles.
 - Optional removal of the Premium subscribe promo card.
+- Hide X's new Today's News card while keeping the rest of the right rail.
 - Early application of styles so clutter is hidden as soon as possible on page load.
+- Preference changes apply to open X tabs automatically.
+
+## Development
+
+Install dependencies with `pnpm install`, then run `pnpm check` for formatting,
+lint, and Chrome/Firefox manifest validation. Use `pnpm run build:firefox` to
+create an unpacked Firefox build in `firefox/`, or `pnpm run release:all` to
+create Chrome and Firefox archives in `releases/`.
 
 ---
 

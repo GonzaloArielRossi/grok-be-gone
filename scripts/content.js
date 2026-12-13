@@ -12,6 +12,7 @@ function appendStyleToHead(style) {
 /** Keep in sync with scripts/background.js INSTALL_DEFAULT_HIDE_IDS */
 const INSTALL_DEFAULT_HIDE_IDS = [
   'grok',
+  'grokLauncher',
   'communities',
   'premium',
   'creatorsStudio',
@@ -26,7 +27,8 @@ const INSTALL_DEFAULT_HIDE_IDS = [
   'postEnhancer',
   'postExplainer',
   'postsWithGrokTag',
-  'premiumSubscribePromo'
+  'premiumSubscribePromo',
+  'todayNews'
 ];
 
 const LOCATIONS = {
@@ -43,13 +45,15 @@ const ROLES = {
 };
 
 function getHrefSelector(option) {
-  if (option.role === ROLES.LINK) {
-    return `[role="${option.role}"][href*="${option.selector}"]`;
+  const href = `a[href*="${option.selector}"]`;
+  if (option.location === LOCATIONS.SIDEBAR) {
+    return `nav > ${href}, [role="menu"] ${href}`;
   }
-  return `[role="${option.role}"] a[href*="${option.selector}"]`;
+  return `[role="${option.role}"] ${href}`;
 }
 
 function getSelector(option) {
+  if (option.cssSelector) return option.cssSelector;
   return option.location === LOCATIONS.GROK
     ? option.selector
     : getHrefSelector(option);
@@ -57,15 +61,21 @@ function getSelector(option) {
 
 const GROK_TAG_CLASS = 'grok-be-gone--grok-tag';
 const GROK_TAG_STYLE_ID = 'grok-be-gone-grok-tag-style';
+const POST_SELECTOR = '[role="article"], article[data-testid="tweet"]';
 
 /** Matches @grok as a mention (start/whitespace/paren before handle). */
 const GROK_MENTION_RE = /(^|[\s(])@grok\b/i;
 
+function isTimelinePost(element) {
+  if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
+  if (element.matches('article[data-testid="tweet"]')) return true;
+  return (
+    element.matches('[role="article"]') &&
+    element.querySelector('article') !== null
+  );
+}
+
 function articleMentionsGrok(article) {
-  const textBlocks = article.querySelectorAll('[data-testid="tweetText"]');
-  for (const el of textBlocks) {
-    if (GROK_MENTION_RE.test(el.textContent || '')) return true;
-  }
   if (
     article.querySelector(
       'a[href="/grok" i], a[href="/Grok"], a[href*="://x.com/grok" i], a[href*="://twitter.com/grok" i]'
@@ -73,67 +83,44 @@ function articleMentionsGrok(article) {
   ) {
     return true;
   }
-  return false;
+  const textBlocks = article.querySelectorAll('[data-testid="tweetText"]');
+  if (textBlocks.length > 0) {
+    for (const el of textBlocks) {
+      if (GROK_MENTION_RE.test(el.textContent || '')) return true;
+    }
+    return false;
+  }
+  return GROK_MENTION_RE.test(article.textContent || '');
 }
 
 function scanArticlesForGrokTag() {
-  document
-    .querySelectorAll('article[data-testid="tweet"]')
-    .forEach((article) => {
-      if (articleMentionsGrok(article)) {
-        article.classList.add(GROK_TAG_CLASS);
-      } else {
-        article.classList.remove(GROK_TAG_CLASS);
-      }
-    });
-}
-
-let grokTagObserver = null;
-let grokTagFlushScheduled = false;
-let pendingGrokTagRecords = [];
-let postsWithGrokTagActive = false;
-
-function processGrokTagMutations(records) {
-  const articles = new Set();
-  for (const record of records) {
-    // Check if the mutation target itself is inside an article (e.g. content
-    // being lazily populated inside an already-inserted tweet).
-    const targetArticle = record.target.closest('article[data-testid="tweet"]');
-    if (targetArticle) articles.add(targetArticle);
-
-    for (const node of record.addedNodes) {
-      if (node.nodeType !== Node.ELEMENT_NODE) continue;
-      // The added node may itself be an article.
-      if (node.matches?.('article[data-testid="tweet"]')) articles.add(node);
-      // The added node may be a descendant wrapper that contains articles.
-      node
-        .querySelectorAll('article[data-testid="tweet"]')
-        .forEach((a) => articles.add(a));
-      // The added node may be a child of an already-inserted article.
-      const closestArticle = node.closest?.('article[data-testid="tweet"]');
-      if (closestArticle) articles.add(closestArticle);
-    }
-  }
-
-  for (const article of articles) {
+  document.querySelectorAll(POST_SELECTOR).forEach((article) => {
+    if (!isTimelinePost(article)) return;
     if (articleMentionsGrok(article)) {
       article.classList.add(GROK_TAG_CLASS);
-    } else if (article.classList.contains(GROK_TAG_CLASS)) {
+    } else {
       article.classList.remove(GROK_TAG_CLASS);
     }
-  }
+  });
 }
+
+let domObserver = null;
+let domObserverWatchesText = false;
+let domFlushScheduled = false;
+const pendingGrokTagArticles = new Set();
+const pendingPremiumPromoRoots = new Set();
+const pendingTodayNewsRoots = new Set();
+let postsWithGrokTagActive = false;
+let todayNewsActive = false;
 
 function ensureGrokTagHideStyle() {
   if (document.getElementById(GROK_TAG_STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = GROK_TAG_STYLE_ID;
-  // Hide the timeline cell wrapper (borders live on cellInnerDiv), not only the article.
   style.textContent = `
+.${GROK_TAG_CLASS},
+li:has(> .${GROK_TAG_CLASS}),
 div[data-testid="cellInnerDiv"]:has(article.${GROK_TAG_CLASS}) {
-  display: none !important;
-}
-article.${GROK_TAG_CLASS} {
   display: none !important;
 }
 `.trim();
@@ -144,140 +131,107 @@ function removeGrokTagHideStyle() {
   document.getElementById(GROK_TAG_STYLE_ID)?.remove();
 }
 
-function setPostsWithGrokTagEnabled(enabled) {
-  postsWithGrokTagActive = enabled;
-  grokTagFlushScheduled = false;
-  if (grokTagObserver) {
-    grokTagObserver.disconnect();
-    grokTagObserver = null;
-  }
-  pendingGrokTagRecords = [];
-  if (enabled) {
-    ensureGrokTagHideStyle();
-    scanArticlesForGrokTag();
-    grokTagObserver = new MutationObserver((records) => {
-      pendingGrokTagRecords.push(...records);
-      if (grokTagFlushScheduled) return;
-      grokTagFlushScheduled = true;
-      queueMicrotask(() => {
-        grokTagFlushScheduled = false;
-        const toProcess = pendingGrokTagRecords;
-        pendingGrokTagRecords = [];
-        processGrokTagMutations(toProcess);
-      });
-    });
-    grokTagObserver.observe(document.documentElement, {
-      childList: true,
-      subtree: true
-    });
-  } else {
-    removeGrokTagHideStyle();
-    document.querySelectorAll(`article.${GROK_TAG_CLASS}`).forEach((el) => {
-      el.classList.remove(GROK_TAG_CLASS);
-    });
-  }
-}
-
 const PREMIUM_PROMO_CLASS = 'grok-be-gone--premium-promo';
 const PREMIUM_PROMO_STYLE_ID = 'grok-be-gone-premium-promo-style';
+const TODAY_NEWS_CLASS = 'grok-be-gone--today-news';
+const TODAY_NEWS_STYLE_ID = 'grok-be-gone-today-news-style';
 
-function climbPremiumPromoWrapper(anchor) {
-  let el = anchor.parentElement;
-  for (let depth = 0; depth < 18 && el; depth += 1, el = el.parentElement) {
-    if (el.nodeType !== Node.ELEMENT_NODE) continue;
-    const label = el.getAttribute?.('aria-label');
-    if (label === 'Subscribe to Premium') return el;
-    if (el.tagName === 'ASIDE' || el.getAttribute('role') === 'complementary') {
-      return el;
-    }
-  }
-  return null;
+function isTodayNewsHeading(element) {
+  if (!element.matches('h1, h2, h3, [role="heading"]')) return false;
+  const label = (element.textContent || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[’‘]/g, "'");
+  return label === "Today's News";
+}
+
+function rootForTodayNewsHeading(heading) {
+  // Keep hiding scoped to the right-rail card so Explore's main column is
+  // never hidden.
+  const section = heading.closest('aside section');
+  if (!section) return null;
+  return section.querySelector('a[href*="/i/trending/"]') ? section : null;
+}
+
+function scanTodayNews() {
+  document.querySelectorAll(`.${TODAY_NEWS_CLASS}`).forEach((node) => {
+    node.classList.remove(TODAY_NEWS_CLASS);
+  });
+  document
+    .querySelectorAll('aside h1, aside h2, aside h3, aside [role="heading"]')
+    .forEach((heading) => {
+      if (!isTodayNewsHeading(heading)) return;
+      rootForTodayNewsHeading(heading)?.classList.add(TODAY_NEWS_CLASS);
+    });
 }
 
 function rootForPremiumSignupLink(anchor) {
   const href = anchor.getAttribute('href') || anchor.href || '';
   if (!href.includes('premium_sign_up')) return null;
-  return (
-    anchor.closest('[aria-label="Subscribe to Premium"]') ||
-    anchor.closest('aside') ||
-    anchor.closest('[role="complementary"]') ||
-    climbPremiumPromoWrapper(anchor)
-  );
-}
+  if (anchor.closest('nav, header, [role="menu"], article')) return null;
 
-/** Prefer hiding the bordered wrapper (single-child parent) instead of only the inner aside/link. */
-function premiumPromoHideShell(inner) {
-  if (!inner || inner.nodeType !== Node.ELEMENT_NODE) return inner;
-  const parent = inner.parentElement;
-  if (
-    parent &&
-    parent.childElementCount === 1 &&
-    parent.firstElementChild === inner
+  const asideSection = anchor.closest('aside section');
+  if (asideSection) return asideSection;
+
+  const labelledPromo = anchor.closest('[aria-label="Subscribe to Premium"]');
+  if (labelledPromo) return labelledPromo;
+
+  // Fallback for older right-rail layouts: stay strictly inside the sidebar
+  // container so we can never match main content or document.body.
+  const rail = anchor.closest(
+    'aside, [data-testid="sidebarColumn"], [role="complementary"]'
+  );
+  if (!rail) return null;
+  let el = anchor.parentElement;
+  for (
+    let depth = 0;
+    depth < 12 && el && el !== rail && rail.contains(el);
+    depth += 1, el = el.parentElement
   ) {
-    return parent;
+    if (el.tagName === 'SECTION' && el.textContent?.includes('Premium')) {
+      return el;
+    }
+    if (el.textContent?.includes('Subscribe to Premium')) {
+      const section = el.closest('section');
+      return section && rail.contains(section) ? section : el;
+    }
   }
-  return inner;
+  return null;
 }
 
 function scanPremiumPromos() {
   document.querySelectorAll(`.${PREMIUM_PROMO_CLASS}`).forEach((node) => {
     node.classList.remove(PREMIUM_PROMO_CLASS);
   });
-  const shells = new Set();
-  const addShell = (el) => {
-    const inner = el && el.nodeType === Node.ELEMENT_NODE ? el : null;
-    if (!inner) return;
-    const shell = premiumPromoHideShell(inner);
-    if (shell) shells.add(shell);
+  const promoRoots = new Set();
+  const addRoot = (el) => {
+    if (el?.nodeType === Node.ELEMENT_NODE) promoRoots.add(el);
   };
   document
     .querySelectorAll('[aria-label="Subscribe to Premium"]')
-    .forEach((el) => addShell(el));
+    .forEach((el) => addRoot(el));
   document.querySelectorAll('a[href*="premium_sign_up"]').forEach((a) => {
     const root = rootForPremiumSignupLink(a);
-    if (root) addShell(root);
+    if (root) addRoot(root);
   });
-  shells.forEach((el) => {
+  promoRoots.forEach((el) => {
     el.classList.add(PREMIUM_PROMO_CLASS);
   });
 }
 
-let premiumPromoObserver = null;
-let premiumPromoFlushScheduled = false;
-let pendingPremiumRecords = [];
 let premiumPromoActive = false;
-
-function processPremiumPromoMutations(records) {
-  const shells = new Set();
-  const addShell = (el) => {
-    const shell = premiumPromoHideShell(el);
-    if (shell) shells.add(shell);
-  };
-  for (const record of records) {
-    for (const node of record.addedNodes) {
-      if (node.nodeType !== Node.ELEMENT_NODE) continue;
-      if (node.matches?.('[aria-label="Subscribe to Premium"]')) addShell(node);
-      node
-        .querySelectorAll('[aria-label="Subscribe to Premium"]')
-        .forEach(addShell);
-      if (node.matches?.('a[href*="premium_sign_up"]')) {
-        const root = rootForPremiumSignupLink(node);
-        if (root) addShell(root);
-      }
-      node.querySelectorAll('a[href*="premium_sign_up"]').forEach((a) => {
-        const root = rootForPremiumSignupLink(a);
-        if (root) addShell(root);
-      });
-    }
-  }
-  shells.forEach((el) => el.classList.add(PREMIUM_PROMO_CLASS));
-}
 
 function ensurePremiumPromoHideStyle() {
   if (document.getElementById(PREMIUM_PROMO_STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = PREMIUM_PROMO_STYLE_ID;
-  style.textContent = `.${PREMIUM_PROMO_CLASS} { display: none !important; }`;
+  style.textContent = `
+.${PREMIUM_PROMO_CLASS},
+aside section:has(a[href*="/i/premium_sign_up"]),
+[aria-label="Subscribe to Premium"] {
+  display: none !important;
+}
+`.trim();
   appendStyleToHead(style);
 }
 
@@ -285,38 +239,189 @@ function removePremiumPromoHideStyle() {
   document.getElementById(PREMIUM_PROMO_STYLE_ID)?.remove();
 }
 
-function setPremiumPromoEnabled(enabled) {
-  premiumPromoActive = enabled;
-  premiumPromoFlushScheduled = false;
-  if (premiumPromoObserver) {
-    premiumPromoObserver.disconnect();
-    premiumPromoObserver = null;
+function ensureTodayNewsHideStyle() {
+  if (document.getElementById(TODAY_NEWS_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = TODAY_NEWS_STYLE_ID;
+  style.textContent = `
+.${TODAY_NEWS_CLASS},
+aside section:has(a[href*="/i/trending/"]) {
+  display: none !important;
+}
+`.trim();
+  appendStyleToHead(style);
+}
+
+function removeTodayNewsHideStyle() {
+  document.getElementById(TODAY_NEWS_STYLE_ID)?.remove();
+}
+
+function nearestTweet(node) {
+  const element =
+    node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const candidate = element?.closest(POST_SELECTOR) || null;
+  return isTimelinePost(candidate) ? candidate : null;
+}
+
+function collectAddedArticles(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const article = nearestTweet(node);
+  if (article) {
+    pendingGrokTagArticles.add(article);
+    return;
   }
-  pendingPremiumRecords = [];
+  node.querySelectorAll(POST_SELECTOR).forEach((item) => {
+    if (isTimelinePost(item)) pendingGrokTagArticles.add(item);
+  });
+}
+
+function collectPremiumPromoRoots(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  if (node.matches('[aria-label="Subscribe to Premium"]')) {
+    pendingPremiumPromoRoots.add(node);
+  }
+  node
+    .querySelectorAll('[aria-label="Subscribe to Premium"]')
+    .forEach((item) => pendingPremiumPromoRoots.add(item));
+  if (node.matches('a[href*="premium_sign_up"]')) {
+    const root = rootForPremiumSignupLink(node);
+    if (root) pendingPremiumPromoRoots.add(root);
+  }
+  node.querySelectorAll('a[href*="premium_sign_up"]').forEach((anchor) => {
+    const root = rootForPremiumSignupLink(anchor);
+    if (root) pendingPremiumPromoRoots.add(root);
+  });
+}
+
+function collectTodayNewsRoots(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const headings = [];
+  if (isTodayNewsHeading(node)) headings.push(node);
+  node
+    .querySelectorAll('h1, h2, h3, [role="heading"]')
+    .forEach((heading) => headings.push(heading));
+  headings.forEach((heading) => {
+    const root = rootForTodayNewsHeading(heading);
+    if (root) pendingTodayNewsRoots.add(root);
+  });
+}
+
+function flushDomMutations() {
+  domFlushScheduled = false;
+  if (postsWithGrokTagActive) {
+    for (const article of pendingGrokTagArticles) {
+      if (!article.isConnected) continue;
+      article.classList.toggle(GROK_TAG_CLASS, articleMentionsGrok(article));
+    }
+  }
+  pendingGrokTagArticles.clear();
+  if (premiumPromoActive) {
+    for (const root of pendingPremiumPromoRoots) {
+      if (root?.isConnected) root.classList.add(PREMIUM_PROMO_CLASS);
+    }
+  }
+  pendingPremiumPromoRoots.clear();
+  if (todayNewsActive) {
+    for (const root of pendingTodayNewsRoots) {
+      if (root?.isConnected) root.classList.add(TODAY_NEWS_CLASS);
+    }
+  }
+  pendingTodayNewsRoots.clear();
+}
+
+function scheduleDomFlush() {
+  if (domFlushScheduled) return;
+  domFlushScheduled = true;
+  requestAnimationFrame(flushDomMutations);
+}
+
+function reconcileDomObserver() {
+  const needed =
+    postsWithGrokTagActive || premiumPromoActive || todayNewsActive;
+  if (!needed) {
+    domObserver?.disconnect();
+    domObserver = null;
+    domObserverWatchesText = false;
+    pendingGrokTagArticles.clear();
+    pendingPremiumPromoRoots.clear();
+    pendingTodayNewsRoots.clear();
+    return;
+  }
+  if (domObserver && domObserverWatchesText === postsWithGrokTagActive) return;
+  domObserver?.disconnect();
+  domObserverWatchesText = postsWithGrokTagActive;
+
+  domObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      if (postsWithGrokTagActive) {
+        const targetArticle = nearestTweet(record.target);
+        if (targetArticle) pendingGrokTagArticles.add(targetArticle);
+      }
+      if (record.type !== 'childList') continue;
+      for (const node of record.addedNodes) {
+        if (postsWithGrokTagActive) collectAddedArticles(node);
+        if (premiumPromoActive) collectPremiumPromoRoots(node);
+        if (todayNewsActive) collectTodayNewsRoots(node);
+      }
+    }
+    if (
+      pendingGrokTagArticles.size ||
+      pendingPremiumPromoRoots.size ||
+      pendingTodayNewsRoots.size
+    ) {
+      scheduleDomFlush();
+    }
+  });
+  domObserver.observe(document.documentElement, {
+    childList: true,
+    characterData: domObserverWatchesText,
+    subtree: true
+  });
+}
+
+function setPostsWithGrokTagEnabled(enabled) {
+  if (postsWithGrokTagActive === enabled) return;
+  postsWithGrokTagActive = enabled;
+  if (enabled) {
+    ensureGrokTagHideStyle();
+    scanArticlesForGrokTag();
+  } else {
+    removeGrokTagHideStyle();
+    document.querySelectorAll(`.${GROK_TAG_CLASS}`).forEach((el) => {
+      el.classList.remove(GROK_TAG_CLASS);
+    });
+  }
+  reconcileDomObserver();
+}
+
+function setPremiumPromoEnabled(enabled) {
+  if (premiumPromoActive === enabled) return;
+  premiumPromoActive = enabled;
   if (enabled) {
     ensurePremiumPromoHideStyle();
     scanPremiumPromos();
-    premiumPromoObserver = new MutationObserver((records) => {
-      pendingPremiumRecords.push(...records);
-      if (premiumPromoFlushScheduled) return;
-      premiumPromoFlushScheduled = true;
-      queueMicrotask(() => {
-        premiumPromoFlushScheduled = false;
-        const toProcess = pendingPremiumRecords;
-        pendingPremiumRecords = [];
-        processPremiumPromoMutations(toProcess);
-      });
-    });
-    premiumPromoObserver.observe(document.documentElement, {
-      childList: true,
-      subtree: true
-    });
   } else {
     removePremiumPromoHideStyle();
     document.querySelectorAll(`.${PREMIUM_PROMO_CLASS}`).forEach((el) => {
       el.classList.remove(PREMIUM_PROMO_CLASS);
     });
   }
+  reconcileDomObserver();
+}
+
+function setTodayNewsEnabled(enabled) {
+  if (todayNewsActive === enabled) return;
+  todayNewsActive = enabled;
+  if (enabled) {
+    ensureTodayNewsHideStyle();
+    scanTodayNews();
+  } else {
+    removeTodayNewsHideStyle();
+    document.querySelectorAll(`.${TODAY_NEWS_CLASS}`).forEach((el) => {
+      el.classList.remove(TODAY_NEWS_CLASS);
+    });
+  }
+  reconcileDomObserver();
 }
 
 const OPTIONS = {
@@ -324,23 +429,56 @@ const OPTIONS = {
     id: 'grok',
     label: 'Grok',
     selector: 'grok',
-    display: 'none',
+    cssSelector: [
+      'nav > a[href*="/i/grok"]',
+      'nav > a:has(svg[data-icon^="icon-logo-grok"])',
+      '[role="menu"] a[href*="/i/grok"]',
+      '[role="menu"] a:has(svg[data-icon^="icon-logo-grok"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.BANNER,
     location: LOCATIONS.SIDEBAR
+  },
+  grokLauncher: {
+    id: 'grokLauncher',
+    label: 'Grok launcher',
+    selector: [
+      'div[data-slot="xds-dock-window"]:has(> button[aria-label="Expand Grok"])',
+      'div[data-slot="xds-dock-window"]:has(> button svg[data-icon="icon-logo-grok"])',
+      'button[aria-label="Expand Grok"]'
+    ].join(', '),
+    hidden: true,
+    role: ROLES.NONE,
+    location: LOCATIONS.GROK
   },
   communities: {
     id: 'communities',
     label: 'Communities',
     selector: 'communities',
-    display: 'none',
+    cssSelector: [
+      'nav > a[href$="/communities"]',
+      'nav > a[href*="/i/communities"]',
+      'nav > a:has(svg[data-icon^="icon-communities"])',
+      '[role="menu"] a[href$="/communities"]',
+      '[role="menu"] a[href*="/i/communities"]',
+      '[role="menu"] a:has(svg[data-icon^="icon-communities"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.LINK,
     location: LOCATIONS.SIDEBAR
   },
   premium: {
     id: 'premium',
     label: 'Premium',
-    selector: 'premium',
-    display: 'none',
+    selector: 'premium_sign_up',
+    cssSelector: [
+      'nav > a[href*="/i/premium_sign_up"]',
+      'nav > a[data-testid="premium-signup-tab"]',
+      'nav > a:has(svg[data-icon^="icon-verified-premium"])',
+      '[role="menu"] a[href*="/i/premium_sign_up"]',
+      '[role="menu"] a:has(svg[data-icon^="icon-verified-premium"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.BANNER,
     location: LOCATIONS.SIDEBAR
   },
@@ -349,7 +487,16 @@ const OPTIONS = {
     label: 'Premium subscribe promo',
     selector: '',
     skipCss: true,
-    display: 'none',
+    hidden: true,
+    role: ROLES.NONE,
+    location: LOCATIONS.GROK
+  },
+  todayNews: {
+    id: 'todayNews',
+    label: "Today's News",
+    selector: '',
+    skipCss: true,
+    hidden: true,
     role: ROLES.NONE,
     location: LOCATIONS.GROK
   },
@@ -357,15 +504,29 @@ const OPTIONS = {
     id: 'creatorsStudio',
     label: 'Creators Studio',
     selector: 'creators/studio',
-    display: 'none',
+    cssSelector: [
+      'nav > a[href*="creators/studio"]',
+      'nav > a:has(svg[data-icon^="icon-rocket"])',
+      '[role="menu"] a[href*="creators/studio"]',
+      '[role="menu"] a:has(svg[data-icon^="icon-rocket"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.LINK,
     location: LOCATIONS.SIDEBAR
   },
   business: {
     id: 'business',
     label: 'Business',
-    selector: 'verified-orgs-signup',
-    display: 'none',
+    selector: 'premium-business',
+    cssSelector: [
+      'nav > a[href*="/i/premium-business"]',
+      'nav > a[href*="/i/verified-orgs-signup"]',
+      'nav > a:has(svg[data-icon^="icon-verified-business"])',
+      '[role="menu"] a[href*="/i/premium-business"]',
+      '[role="menu"] a[href*="/i/verified-orgs-signup"]',
+      '[role="menu"] a:has(svg[data-icon^="icon-verified-business"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.LINK,
     location: LOCATIONS.SIDEBAR
   },
@@ -373,7 +534,15 @@ const OPTIONS = {
     id: 'lists',
     label: 'Lists',
     selector: 'lists',
-    display: 'none',
+    cssSelector: [
+      'nav > a[href$="/lists"]',
+      'nav > a[href*="/i/lists"]',
+      'nav > a:has(svg[data-icon^="icon-lists"])',
+      '[role="menu"] a[href$="/lists"]',
+      '[role="menu"] a[href*="/i/lists"]',
+      '[role="menu"] a:has(svg[data-icon^="icon-lists"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.MENU,
     location: LOCATIONS.DROPDOWN
   },
@@ -381,7 +550,11 @@ const OPTIONS = {
     id: 'monetization',
     label: 'Monetization',
     selector: 'monetization',
-    display: 'none',
+    cssSelector: [
+      'nav > a[href*="monetization"]',
+      '[role="menu"] a[href*="monetization"]'
+    ].join(', '),
+    hidden: true,
     role: ROLES.MENU,
     location: LOCATIONS.DROPDOWN
   },
@@ -389,7 +562,15 @@ const OPTIONS = {
     id: 'ads',
     label: 'Ads',
     selector: 'ads',
-    display: 'none',
+    cssSelector: [
+      'nav > a[href*="ads.x.com"]',
+      'nav > a[href*="ads.twitter.com"]',
+      'nav > a:has(svg[data-icon^="icon-promoted"])',
+      '[role="menu"] a[href*="ads.x.com"]',
+      '[role="menu"] a[href*="ads.twitter.com"]',
+      '[role="menu"] a:has(svg[data-icon^="icon-promoted"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.MENU,
     location: LOCATIONS.DROPDOWN
   },
@@ -397,7 +578,11 @@ const OPTIONS = {
     id: 'jobs',
     label: 'Jobs',
     selector: 'jobs',
-    display: 'none',
+    cssSelector: [
+      'nav > a[href*="/jobs"]',
+      '[role="menu"] a[href*="/jobs"]'
+    ].join(', '),
+    hidden: true,
     role: ROLES.MENU,
     location: LOCATIONS.DROPDOWN
   },
@@ -405,41 +590,68 @@ const OPTIONS = {
     id: 'spaces',
     label: 'Spaces',
     selector: 'spaces',
-    display: 'none',
+    cssSelector: [
+      'nav > a[href*="/i/spaces"]',
+      'nav > a:has(svg[data-icon^="icon-spaces"])',
+      '[role="menu"] a[href*="/i/spaces"]',
+      '[role="menu"] a:has(svg[data-icon^="icon-spaces"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.MENU,
     location: LOCATIONS.DROPDOWN
   },
   drawer: {
     id: 'drawer',
     label: 'Drawer',
-    selector: 'div[data-testid="GrokDrawer"]',
-    display: 'none',
+    selector: [
+      'div[data-testid="GrokDrawer"]',
+      'div[data-slot="xds-dock-window"]:has(> [role="region"][aria-label="Grok"])',
+      'div[role="region"][aria-label="Grok"]'
+    ].join(', '),
+    hidden: true,
     role: ROLES.NONE,
     location: LOCATIONS.GROK
   },
   profileSummary: {
     id: 'profileSummary',
     label: 'Summary',
-    selector:
-      'div[data-testid="HoverCard"] > div > div > div:last-child:has(> button), div:has(> div[data-testid="placementTracking"]) > :nth-child(2)',
-    display: 'none',
+    selector: [
+      '[data-base-ui-portal] button:has(svg[data-icon="icon-logo-grok"])',
+      'button[data-slot="xds-button"][aria-label="Grok"]',
+      'div.sticky button:has(svg[data-icon="icon-logo-grok"])',
+      'div[data-testid="HoverCard"] > div > div > div:last-child:has(> button)',
+      'div:has(> div[data-testid="placementTracking"]) > :nth-child(2)'
+    ].join(', '),
+    hidden: true,
     role: ROLES.NONE,
     location: LOCATIONS.GROK
   },
   postEnhancer: {
     id: 'postEnhancer',
     label: 'Enhance',
-    selector:
-      'div[role="tablist"] div[role="presentation"]:has(> button[data-testid="grokImgGen"])',
-    display: 'none',
+    selector: [
+      'div[data-truncated-item]:has(> button[aria-label="Generate image"])',
+      'div[data-truncated-item]:has(> button svg[data-icon="icon-logo-grok"])',
+      'button[data-slot="xds-button"][aria-label="Generate image"]',
+      'div:has(> button svg[data-icon="icon-photo"]) > button:has(svg[data-icon="icon-logo-grok"])',
+      'div[role="tablist"] div[role="presentation"]:has(> button[data-testid="grokImgGen"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.NONE,
     location: LOCATIONS.GROK
   },
   postExplainer: {
     id: 'postExplainer',
     label: 'Explain',
-    selector: 'article div:has(> button[aria-label*="Grok"])',
-    display: 'none',
+    selector: [
+      'article span:has(> button[aria-label="Explain this post"])',
+      'article span:has(> button svg[data-icon="icon-logo-grok"])',
+      'article button[aria-label="Explain this post"]',
+      'article button:has(svg[data-icon="icon-logo-grok"])',
+      'article span:has(> svg[data-icon="icon-logo-grok"])',
+      'article div:has(> button[aria-label*="Grok"])'
+    ].join(', '),
+    hidden: true,
     role: ROLES.NONE,
     location: LOCATIONS.GROK
   },
@@ -448,7 +660,7 @@ const OPTIONS = {
     label: 'Posts with @grok',
     selector: '',
     skipCss: true,
-    display: 'none',
+    hidden: true,
     role: ROLES.NONE,
     location: LOCATIONS.GROK
   }
@@ -463,10 +675,9 @@ function buildCssFromPrefs(prefs) {
   for (const key of Object.keys(OPTIONS)) {
     const opt = OPTIONS[key];
     if (opt.skipCss) continue;
-    const hide = prefs[key] === true;
-    lines.push(
-      `${getSelector(opt)} {\n  display: ${hide ? 'none' : 'flex'} !important;\n}`
-    );
+    if (prefs[key] === true) {
+      lines.push(`${getSelector(opt)} { display: none !important; }`);
+    }
   }
   return lines.join('\n');
 }
@@ -490,8 +701,10 @@ function snapshotPrefs() {
       o[k] = postsWithGrokTagActive;
     } else if (k === 'premiumSubscribePromo') {
       o[k] = premiumPromoActive;
+    } else if (k === 'todayNews') {
+      o[k] = todayNewsActive;
     } else {
-      o[k] = OPTIONS[k].display === 'none';
+      o[k] = OPTIONS[k].hidden;
     }
   }
   return o;
@@ -504,14 +717,13 @@ function persistPrefsSnapshot() {
   } catch {
     /* sessionStorage may be unavailable */
   }
-  void ext.storage.local.set({ prefsCache: snap });
 }
 
 function applyMainCssFromTargetItems(targetItems) {
   document.getElementById(BOOTSTRAP_STYLE_ID)?.remove();
   const css = targetItems
-    .filter((t) => !t.skipCss)
-    .map((t) => `${getSelector(t)} {\n  display: ${t.display} !important;\n}`)
+    .filter((t) => !t.skipCss && t.hidden)
+    .map((t) => `${getSelector(t)} { display: none !important; }`)
     .join('\n');
   let el = document.getElementById(MAIN_STYLE_ID);
   if (!el) {
@@ -547,42 +759,24 @@ function runEarlyBootstrap() {
     if (prefs.premiumSubscribePromo) {
       setPremiumPromoEnabled(true);
     }
+    if (prefs.todayNews) {
+      setTodayNewsEnabled(true);
+    }
   });
 }
-
-ext.runtime.onMessage.addListener((msg) => {
-  if (msg.type === 'optionChange') {
-    const targetItem = OPTIONS[msg.id];
-    if (!targetItem) return;
-    targetItem.display = msg.checked ? 'none' : 'flex';
-    if (targetItem.skipCss && msg.id === 'postsWithGrokTag') {
-      setPostsWithGrokTagEnabled(msg.checked);
-    } else if (targetItem.skipCss && msg.id === 'premiumSubscribePromo') {
-      setPremiumPromoEnabled(msg.checked);
-    } else if (!targetItem.skipCss) {
-      applyFullCssFromOptions();
-    }
-    persistPrefsSnapshot();
-  }
-});
 
 function applyOptionsFromSync(data) {
   if (!data) return;
-  const knownKeys = Object.keys(data).filter((k) => OPTIONS[k]);
-  if (knownKeys.length === 0) return;
-
-  Object.keys(data).forEach((key) => {
-    const targetItem = OPTIONS[key];
-    if (!targetItem) return;
-    targetItem.display = data[key] ? 'none' : 'flex';
+  const prefs = resolvePrefs(data);
+  Object.keys(OPTIONS).forEach((key) => {
+    OPTIONS[key].hidden = prefs[key];
   });
   applyFullCssFromOptions();
-  setPostsWithGrokTagEnabled(data.postsWithGrokTag === true);
-  setPremiumPromoEnabled(data.premiumSubscribePromo === true);
+  setPostsWithGrokTagEnabled(prefs.postsWithGrokTag);
+  setPremiumPromoEnabled(prefs.premiumSubscribePromo);
+  setTodayNewsEnabled(prefs.todayNews);
   persistPrefsSnapshot();
 }
-
-let awaitPossibleInstallDefaults = false;
 
 runEarlyBootstrap();
 
@@ -594,20 +788,30 @@ void Promise.all([
     ? Object.keys(syncData).filter((k) => OPTIONS[k])
     : [];
   const data = syncKeys.length > 0 ? syncData : localWrap?.prefsCache || {};
-
-  if (!Object.keys(data).some((k) => OPTIONS[k])) {
-    return;
-  }
-
-  awaitPossibleInstallDefaults = !Object.keys(OPTIONS).some((k) =>
-    Object.prototype.hasOwnProperty.call(data, k)
-  );
   applyOptionsFromSync(data);
 });
 
 ext.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== 'sync' || !awaitPossibleInstallDefaults) return;
-  if (!Object.keys(changes).some((k) => OPTIONS[k])) return;
-  awaitPossibleInstallDefaults = false;
-  void ext.storage.sync.get(null).then(applyOptionsFromSync);
+  if (areaName !== 'sync') return;
+  const patch = {};
+  for (const [key, change] of Object.entries(changes)) {
+    if (OPTIONS[key]) patch[key] = change.newValue;
+  }
+  if (Object.keys(patch).length === 0) return;
+  Object.entries(patch).forEach(([key, value]) => {
+    OPTIONS[key].hidden = value === true;
+  });
+  if (Object.keys(patch).some((key) => !OPTIONS[key].skipCss)) {
+    applyFullCssFromOptions();
+  }
+  if (Object.hasOwn(patch, 'postsWithGrokTag')) {
+    setPostsWithGrokTagEnabled(patch.postsWithGrokTag === true);
+  }
+  if (Object.hasOwn(patch, 'premiumSubscribePromo')) {
+    setPremiumPromoEnabled(patch.premiumSubscribePromo === true);
+  }
+  if (Object.hasOwn(patch, 'todayNews')) {
+    setTodayNewsEnabled(patch.todayNews === true);
+  }
+  persistPrefsSnapshot();
 });

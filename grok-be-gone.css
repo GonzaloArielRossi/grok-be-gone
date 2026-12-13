@@ -68,6 +68,16 @@ body.popup {
   gap: var(--space-md);
 }
 
+.save-status:not([hidden]) {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(248, 113, 113, 0.38);
+  border-radius: var(--radius-md);
+  background: rgba(127, 29, 29, 0.25);
+  color: #fecaca;
+  font-size: 13px;
+}
+
 /* —— Header —— */
 .header {
   padding: 22px var(--space-xl) 21px;

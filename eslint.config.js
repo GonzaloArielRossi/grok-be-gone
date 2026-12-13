@@ -63,6 +63,7 @@ module.exports = [
       'scripts/release-chrome.js',
       'scripts/release-firefox.js',
       'scripts/release-all.js',
+      'scripts/validate-manifests.js'
     ],
     languageOptions: {
       sourceType: 'commonjs',

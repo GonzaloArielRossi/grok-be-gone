@@ -1,8 +1,8 @@
 {
   "name": "Grok Be Gone!",
-  "version": "2.0",
+  "version": "2.1.0",
   "manifest_version": 3,
-  "description": "Remove GROK from your life!",
+  "description": "Hide Grok features and declutter X.",
   "browser_specific_settings": {
     "gecko": {
       "id": "grok-be-gone@gonzalorossi.dev",
@@ -12,14 +12,15 @@
       }
     }
   },
-  "permissions": ["activeTab", "storage"],
+  "permissions": ["storage"],
   "host_permissions": ["https://x.com/*"],
   "background": {
     "service_worker": "scripts/background.js"
   },
   "action": {
     "default_popup": "grok-be-gone-popup.html",
-    "default_icon": "grok-be-gone.png"
+    "default_icon": "grok-be-gone.png",
+    "default_title": "Grok Be Gone"
   },
   "content_scripts": [
     {

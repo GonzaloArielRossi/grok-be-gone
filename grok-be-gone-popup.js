@@ -5,6 +5,33 @@ const ext =
 
 const SIDEBAR_MASTER_ID = 'sidebar-master';
 
+function isHidden(store, id) {
+  return store[id] ?? true;
+}
+
+function showStorageError() {
+  const status = document.querySelector('#save-status');
+  if (status) {
+    status.hidden = false;
+    status.textContent = 'Could not access settings. Please try again.';
+  }
+}
+
+async function savePreferences(patch) {
+  try {
+    await ext.storage.sync.set(patch);
+    const status = document.querySelector('#save-status');
+    if (status) {
+      status.hidden = true;
+      status.textContent = '';
+    }
+    return true;
+  } catch {
+    showStorageError();
+    return false;
+  }
+}
+
 /** Sidebar & overflow menu — only inside fine-tune disclosure. */
 const SIDEBAR_OPTIONS = [
   { id: 'grok', label: 'Grok' },
@@ -16,10 +43,12 @@ const SIDEBAR_OPTIONS = [
   { id: 'monetization', label: 'Monetization' },
   { id: 'ads', label: 'Ads' },
   { id: 'jobs', label: 'Jobs' },
-  { id: 'spaces', label: 'Spaces' }
+  { id: 'spaces', label: 'Spaces' },
+  { id: 'todayNews', label: "Today's News", logoId: 'news' }
 ];
 
 const GROK_UI_BUNDLE_IDS = [
+  'grokLauncher',
   'drawer',
   'profileSummary',
   'postEnhancer',
@@ -38,7 +67,7 @@ const GROK_SECTION_ROWS = [
     kind: 'bundle',
     inputId: 'grok-ui-bundle',
     label: 'Hide Grok in the app',
-    sub: 'Drawer, profile summaries, Enhance / Explain on posts.'
+    sub: 'Floating button, drawer, profile summaries, Enhance / Explain on posts.'
   },
   {
     kind: 'storage',
@@ -49,36 +78,15 @@ const GROK_SECTION_ROWS = [
   }
 ];
 
-async function notifyTabsOptionChange(id, checked) {
-  const tabs = await ext.tabs.query({ url: 'https://x.com/*' });
-  if (!tabs.length) return;
-  await Promise.all(
-    tabs.map(async (tab) => {
-      try {
-        await ext.tabs.sendMessage(tab.id, {
-          type: 'optionChange',
-          id,
-          checked
-        });
-      } catch {
-        // No content script in this tab yet (loading, bfcache, or pre-navigation).
-      }
-    })
-  );
-}
-
 function grokBundleChecked(store) {
-  return GROK_UI_BUNDLE_IDS.every((id) => store[id] === true);
+  return GROK_UI_BUNDLE_IDS.every((id) => isHidden(store, id));
 }
 
 async function setGrokBundle(checked) {
   const patch = Object.fromEntries(
     GROK_UI_BUNDLE_IDS.map((id) => [id, checked])
   );
-  await ext.storage.sync.set(patch);
-  await Promise.all(
-    GROK_UI_BUNDLE_IDS.map((id) => notifyTabsOptionChange(id, checked))
-  );
+  return savePreferences(patch);
 }
 
 function getSidebarMasterInput() {
@@ -100,19 +108,17 @@ function syncSidebarMasterFromInputs() {
 
 async function setAllSidebar(checked) {
   const patch = Object.fromEntries(SIDEBAR_OPTIONS.map((o) => [o.id, checked]));
-  await ext.storage.sync.set(patch);
+  if (!(await savePreferences(patch))) return false;
   SIDEBAR_OPTIONS.forEach((o) => {
     const input = document.getElementById(o.id);
     if (input) input.checked = checked;
   });
-  await Promise.all(
-    SIDEBAR_OPTIONS.map((o) => notifyTabsOptionChange(o.id, checked))
-  );
   const master = getSidebarMasterInput();
   if (master) {
     master.indeterminate = false;
     master.checked = checked;
   }
+  return true;
 }
 
 function attachRowHandlers(li, input, label) {
@@ -131,11 +137,11 @@ function attachRowHandlers(li, input, label) {
 function buildSidebarRow(item, storeState, onIndividualChange) {
   const li = document.createElement('li');
   const img = document.createElement('img');
-  img.src = `./assets/sidebar-logos/${item.id}-logo.svg`;
+  img.src = `./assets/sidebar-logos/${item.logoId ?? item.id}-logo.svg`;
   img.alt = '';
   const input = document.createElement('input');
   input.type = 'checkbox';
-  input.checked = storeState[item.id] ?? false;
+  input.checked = isHidden(storeState, item.id);
   input.id = item.id;
   const label = document.createElement('label');
   label.htmlFor = item.id;
@@ -143,8 +149,11 @@ function buildSidebarRow(item, storeState, onIndividualChange) {
   li.append(img, input, label);
 
   input.addEventListener('change', async () => {
-    await ext.storage.sync.set({ [item.id]: input.checked });
-    await notifyTabsOptionChange(item.id, input.checked);
+    if (!(await savePreferences({ [item.id]: input.checked }))) {
+      input.checked = !input.checked;
+      onIndividualChange();
+      return;
+    }
     onIndividualChange();
   });
   attachRowHandlers(li, input, label);
@@ -160,8 +169,10 @@ function buildSidebarMasterRow(storeState) {
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.id = SIDEBAR_MASTER_ID;
-  input.checked = SIDEBAR_OPTIONS.every((o) => storeState[o.id] === true);
-  const count = SIDEBAR_OPTIONS.filter((o) => storeState[o.id] === true).length;
+  input.checked = SIDEBAR_OPTIONS.every((o) => isHidden(storeState, o.id));
+  const count = SIDEBAR_OPTIONS.filter((o) =>
+    isHidden(storeState, o.id)
+  ).length;
   input.indeterminate = count > 0 && count < SIDEBAR_OPTIONS.length;
   const label = document.createElement('label');
   label.htmlFor = SIDEBAR_MASTER_ID;
@@ -173,7 +184,9 @@ function buildSidebarMasterRow(storeState) {
   input.addEventListener('change', () => {
     const wantOn = input.checked;
     input.indeterminate = false;
-    void setAllSidebar(wantOn);
+    void setAllSidebar(wantOn).then((saved) => {
+      if (!saved) syncSidebarMasterFromInputs();
+    });
   });
   attachRowHandlers(li, input, label);
   return li;
@@ -205,7 +218,7 @@ function buildGrokSectionRow(row, storeState) {
     }
     li.append(img, input, label);
     input.addEventListener('change', async () => {
-      await setGrokBundle(input.checked);
+      if (!(await setGrokBundle(input.checked))) input.checked = !input.checked;
     });
     attachRowHandlers(li, input, label);
     return li;
@@ -220,7 +233,7 @@ function buildGrokSectionRow(row, storeState) {
   }
   const input = document.createElement('input');
   input.type = 'checkbox';
-  input.checked = storeState[row.id] ?? false;
+  input.checked = isHidden(storeState, row.id);
   input.id = row.id;
   const label = document.createElement('label');
   label.htmlFor = row.id;
@@ -236,8 +249,9 @@ function buildGrokSectionRow(row, storeState) {
   }
   li.append(img, input, label);
   input.addEventListener('change', async () => {
-    await ext.storage.sync.set({ [row.id]: input.checked });
-    await notifyTabsOptionChange(row.id, input.checked);
+    if (!(await savePreferences({ [row.id]: input.checked }))) {
+      input.checked = !input.checked;
+    }
   });
   attachRowHandlers(li, input, label);
   return li;
@@ -249,7 +263,12 @@ async function main() {
     '#grok-gone-sidebar-checklist'
   );
   const grokChecklist = document.querySelector('#grok-gone-grok-checklist');
-  const storeState = await ext.storage.sync.get();
+  let storeState = {};
+  try {
+    storeState = await ext.storage.sync.get();
+  } catch {
+    showStorageError();
+  }
 
   const onSidebarIndividualChange = () => syncSidebarMasterFromInputs();
 

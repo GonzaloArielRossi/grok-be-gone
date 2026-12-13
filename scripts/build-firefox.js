@@ -17,6 +17,11 @@ if (!fs.existsSync(manifestInFirefox)) {
   process.exit(1);
 }
 
+for (const entry of fs.readdirSync(firefoxDir)) {
+  if (entry === 'manifest.json') continue;
+  fs.rmSync(path.join(firefoxDir, entry), { recursive: true, force: true });
+}
+
 const SCRIPT_FILES = ['background.js', 'content.js'];
 
 const missing = SCRIPT_FILES.filter(
@@ -36,7 +41,10 @@ if (fs.existsSync(scriptsDir)) {
 }
 fs.mkdirSync(scriptsDir, { recursive: true });
 for (const file of SCRIPT_FILES) {
-  fs.copyFileSync(path.join(root, 'scripts', file), path.join(scriptsDir, file));
+  fs.copyFileSync(
+    path.join(root, 'scripts', file),
+    path.join(scriptsDir, file)
+  );
 }
 
 const assetsDir = path.join(firefoxDir, 'assets');

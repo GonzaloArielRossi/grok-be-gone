@@ -5,7 +5,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { execFileSync, execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
 const firefoxDir = path.join(root, 'firefox');
@@ -22,11 +22,16 @@ function zipDir(sourceDir, outZip) {
   });
 }
 
-execSync('node scripts/sync-manifest-firefox.js', {
-  cwd: root,
-  stdio: 'inherit'
-});
-execSync('node scripts/build-firefox.js', { cwd: root, stdio: 'inherit' });
+if (!process.argv.includes('--skip-build')) {
+  execFileSync(process.execPath, ['scripts/sync-manifest-firefox.js'], {
+    cwd: root,
+    stdio: 'inherit'
+  });
+  execFileSync(process.execPath, ['scripts/build-firefox.js'], {
+    cwd: root,
+    stdio: 'inherit'
+  });
+}
 
 const manifestPath = path.join(firefoxDir, 'manifest.json');
 const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
