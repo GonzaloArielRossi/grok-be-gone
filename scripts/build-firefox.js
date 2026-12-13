@@ -56,8 +56,7 @@ fs.cpSync(path.join(root, 'assets'), assetsDir, { recursive: true });
 for (const file of [
   'grok-be-gone-popup.html',
   'grok-be-gone.css',
-  'grok-be-gone-popup.js',
-  'grok-be-gone.png'
+  'grok-be-gone-popup.js'
 ]) {
   fs.copyFileSync(path.join(root, file), path.join(firefoxDir, file));
 }

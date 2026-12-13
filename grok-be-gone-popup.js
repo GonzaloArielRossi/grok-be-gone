@@ -285,6 +285,32 @@ async function main() {
   });
 
   syncSidebarMasterFromInputs();
+
+  ext.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'sync') return;
+    let sidebarTouched = false;
+    let bundleTouched = false;
+    for (const [key, change] of Object.entries(changes)) {
+      const val = change.newValue ?? true;
+      storeState[key] = val;
+      if (GROK_UI_BUNDLE_IDS.includes(key)) {
+        bundleTouched = true;
+      } else {
+        const input = document.getElementById(key);
+        if (input && input.type === 'checkbox') {
+          input.checked = !!val;
+          if (SIDEBAR_OPTIONS.some((o) => o.id === key)) {
+            sidebarTouched = true;
+          }
+        }
+      }
+    }
+    if (bundleTouched) {
+      const bundleInput = document.getElementById('grok-ui-bundle');
+      if (bundleInput) bundleInput.checked = grokBundleChecked(storeState);
+    }
+    if (sidebarTouched) syncSidebarMasterFromInputs();
+  });
 }
 
 main();

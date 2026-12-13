@@ -277,6 +277,17 @@ function collectAddedArticles(node) {
 
 function collectPremiumPromoRoots(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return;
+  if (node.closest('article, nav, header')) return;
+  if (
+    !node.closest(
+      'aside, [data-testid="sidebarColumn"], [role="complementary"]'
+    ) &&
+    !node.querySelector(
+      'aside, [data-testid="sidebarColumn"], [role="complementary"], [aria-label="Subscribe to Premium"]'
+    )
+  ) {
+    return;
+  }
   if (node.matches('[aria-label="Subscribe to Premium"]')) {
     pendingPremiumPromoRoots.add(node);
   }
@@ -295,6 +306,8 @@ function collectPremiumPromoRoots(node) {
 
 function collectTodayNewsRoots(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return;
+  if (node.closest('article, nav, header')) return;
+  if (!node.closest('aside') && !node.querySelector('aside')) return;
   const headings = [];
   if (isTodayNewsHeading(node)) headings.push(node);
   node
@@ -619,8 +632,7 @@ const OPTIONS = {
       '[data-base-ui-portal] button:has(svg[data-icon="icon-logo-grok"])',
       'button[data-slot="xds-button"][aria-label="Grok"]',
       'div.sticky button:has(svg[data-icon="icon-logo-grok"])',
-      'div[data-testid="HoverCard"] > div > div > div:last-child:has(> button)',
-      'div:has(> div[data-testid="placementTracking"]) > :nth-child(2)'
+      'div[data-testid="HoverCard"] > div > div > div:last-child:has(> button)'
     ].join(', '),
     hidden: true,
     role: ROLES.NONE,
@@ -633,7 +645,7 @@ const OPTIONS = {
       'div[data-truncated-item]:has(> button[aria-label="Generate image"])',
       'div[data-truncated-item]:has(> button svg[data-icon="icon-logo-grok"])',
       'button[data-slot="xds-button"][aria-label="Generate image"]',
-      'div:has(> button svg[data-icon="icon-photo"]) > button:has(svg[data-icon="icon-logo-grok"])',
+      'div.flex:has(> button svg[data-icon="icon-photo"]) > button:has(svg[data-icon="icon-logo-grok"])',
       'div[role="tablist"] div[role="presentation"]:has(> button[data-testid="grokImgGen"])'
     ].join(', '),
     hidden: true,

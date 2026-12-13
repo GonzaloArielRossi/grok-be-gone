@@ -17,8 +17,7 @@ const SCRIPT_FILES = ['background.js', 'content.js'];
 const COPY_FILES = [
   'grok-be-gone-popup.html',
   'grok-be-gone.css',
-  'grok-be-gone-popup.js',
-  'grok-be-gone.png'
+  'grok-be-gone-popup.js'
 ];
 
 function requirePaths() {

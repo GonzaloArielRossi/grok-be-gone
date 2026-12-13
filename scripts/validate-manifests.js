@@ -39,9 +39,23 @@ assert(
   !chromeManifest.permissions?.includes('activeTab'),
   'Remove activeTab unless the extension uses it.'
 );
+function assertIconField(iconField, label) {
+  assert(iconField, `${label} is missing.`);
+  if (typeof iconField === 'string') {
+    assertFile(iconField, label);
+    return;
+  }
+  const paths = Object.values(iconField);
+  assert(paths.length > 0, `${label} must define at least one icon path.`);
+  for (const iconPath of paths) {
+    assertFile(iconPath, label);
+  }
+}
+
 assertFile(chromeManifest.background.service_worker, 'Background script');
 assertFile(chromeManifest.action?.default_popup, 'Popup');
-assertFile(chromeManifest.action?.default_icon, 'Action icon');
+assertIconField(chromeManifest.icons, 'Manifest icons');
+assertIconField(chromeManifest.action?.default_icon, 'Action icon');
 for (const contentScript of chromeManifest.content_scripts ?? []) {
   for (const script of contentScript.js ?? []) {
     assertFile(script, 'Content script');
